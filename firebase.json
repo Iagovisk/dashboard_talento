@@ -3,6 +3,7 @@
         "target": "dashboard",
         "public": ".",
         "ignore": ["firebase.json", "**/.*", ".git/**", "**/node_modules/**"],
+        "headers": [{ "source": "**", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }],
         "rewrites": [{ "source": "**", "destination": "/index.html" }]
     }
 }
