@@ -2,7 +2,7 @@
     "hosting": {
         "target": "dashboard",
         "public": ".",
-        "ignore": ["firebase.json", ".firebaserc", ".github/**", "*.yml"],
+        "ignore": ["firebase.json", "**/.*", ".git/**", "**/node_modules/**"],
         "rewrites": [{ "source": "**", "destination": "/index.html" }]
     }
 }

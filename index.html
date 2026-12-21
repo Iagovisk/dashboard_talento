@@ -907,7 +907,7 @@
 </head>
 
 <body>
-    <div class="loading-overlay" id="loading-overlay">
+    <div class="loading-overlay hidden" id="loading-overlay">
         <div class="spinner"></div>
         <div class="loading-text">Cargando vacantes desde Google Sheets…</div>
     </div>
@@ -921,7 +921,10 @@
                 <p>Dashboard de vacantes activas</p>
             </div>
             <div style="display: flex; align-items: center; gap: 10px">
-                <div class="date-badge" id="date-badge">Cargando…</div>
+                <div class="date-badge" id="date-badge" role="status">Preparando conexión…</div>
+                <button id="btn-connect" class="btn-retry" type="button" onclick="loadData()" disabled>
+                    Conectar con Google
+                </button>
                 <button id="btn-share" onclick="openShareModal()" style="
 							display: none;
 							font-family: var(--font);
@@ -1065,9 +1068,8 @@
             </div>
         </div>
 
-        <div class="error-banner" id="error-banner">
-            <span>⚠️ No se pudo conectar con Google Sheets.</span>
-            <button class="btn-retry" onclick="loadData()">↺ Reintentar</button>
+        <div class="error-banner" id="error-banner" role="alert">
+            <span id="error-message"></span>
         </div>
 
         <div class="kpi-grid">
@@ -1192,8 +1194,7 @@
         /* ============================================================
            CONSTANTES
         ============================================================ */
-        var SCRIPT_URL =
-            "https://script.google.com/macros/s/AKfycbxJWulrR0cxHIz8X9LcHzYBa1kV3mc2eLoVTKXM0f4qqpqXDL_2_uNtS6aU-yTTfFgQrA/exec";
+        var DASHBOARD_URL = "https://dashboard-talento-ftd.web.app/";
         var SALT = "FTD2026@rrhh";
 
         var COL = {
@@ -1288,15 +1289,22 @@
             try {
                 var decoded = decodeURIComponent(escape(atob(token)));
                 if (decoded.indexOf(SALT + "|") !== 0) return "INVALID";
-                return JSON.parse(decoded.slice(SALT.length + 1));
+                var filters = JSON.parse(decoded.slice(SALT.length + 1));
+                if (!filters || typeof filters !== "object" || Array.isArray(filters) ||
+                    !Object.keys(filters).every(function(id) {
+                        return FILTER_DEFS.some(function(def) { return def.id === id; }) &&
+                            Array.isArray(filters[id]) && filters[id].every(function(value) {
+                                return typeof value === "string";
+                            });
+                    })) return "INVALID";
+                return filters;
             } catch (e) {
                 return "INVALID";
             }
         }
 
-        var _rawToken = new URLSearchParams(window.location.search).get("f");
-        var LOCKED_FILTERS = _rawToken ? decodeFilters(_rawToken) : null;
-        var ACCESS_BLOCKED = LOCKED_FILTERS === "INVALID";
+        var LOCKED_FILTERS = null;
+        var readRows;
 
         /* ============================================================
    ESTADO
@@ -1315,13 +1323,14 @@
    CARGA DE DATOS
 ============================================================ */
         function loadData() {
-            document.getElementById("loading-overlay").classList.remove("hidden");
-            document.getElementById("error-banner").classList.remove("show");
+            var dateBadge = document.getElementById("date-badge");
+            var connect = document.getElementById("btn-connect");
 
-            if (ACCESS_BLOCKED) {
-                document.getElementById("loading-overlay").classList.add("hidden");
+            if (LOCKED_FILTERS === "INVALID") {
+                dateBadge.textContent = "Enlace inválido";
+                connect.hidden = true;
                 document.getElementById("tbody").innerHTML =
-                    '<tr><td colspan="10"><div class="empty-state">🔒 Acceso no autorizado.</div></td></tr>';
+                    '<tr><td colspan="10"><div class="empty-state">El enlace de filtros no es válido.</div></td></tr>';
                 ["k-total", "k-vacante", "k-entrev", "k-oferta", "k-alta"].forEach(
                     function(id) {
                         document.getElementById(id).textContent = "—";
@@ -1330,14 +1339,17 @@
                 return;
             }
 
-            fetch(SCRIPT_URL, {
-                    redirect: "follow"
-                })
-                .then(function(res) {
-                    return res.json();
-                })
+            if (!readRows || connect.disabled) return;
+            connect.disabled = true;
+            dateBadge.textContent = "Cargando…";
+            document.getElementById("loading-overlay").classList.remove("hidden");
+            document.getElementById("error-banner").classList.remove("show");
+
+            return readRows()
                 .then(function(raw) {
-                    if (!Array.isArray(raw)) throw new Error("Respuesta inesperada");
+                    if (!Array.isArray(raw) || !raw.every(Array.isArray)) {
+                        throw new Error("Respuesta inesperada");
+                    }
 
                     var rows = raw.slice(1).filter(function(r) {
                         return (
@@ -1385,7 +1397,7 @@
                     }
 
                     var now = new Date();
-                    document.getElementById("date-badge").textContent = now
+                    dateBadge.textContent = now
                         .toLocaleDateString("es-VE", {
                             month: "long",
                             year: "numeric"
@@ -1398,11 +1410,17 @@
                     document.getElementById("loading-overlay").classList.add("hidden");
                     buildFilterDropdowns();
                     refresh();
+                    connect.hidden = true;
                 })
                 .catch(function(e) {
-                    console.error("Error cargando datos:", e);
+                    dateBadge.textContent = "Error de carga";
                     document.getElementById("loading-overlay").classList.add("hidden");
+                    document.getElementById("error-message").textContent = e.userMessage ||
+                        "No se pudieron cargar las vacantes. Intenta conectar con Google de nuevo.";
                     document.getElementById("error-banner").classList.add("show");
+                })
+                .finally(function() {
+                    connect.disabled = false;
                 });
         }
 
@@ -1546,14 +1564,14 @@
                             '<input type="checkbox" id="' +
                             safeId +
                             '" value="' +
-                            o.value +
+                            escapeHtml(o.value) +
                             '" ' +
                             chk +
                             ' style="accent-color:var(--accent);width:13px;height:13px;cursor:pointer;">' +
                             '<label for="' +
                             safeId +
                             '" style="cursor:pointer;flex:1;color:var(--text);">' +
-                            o.label +
+                            escapeHtml(o.label) +
                             "</label>" +
                             "</div>"
                         );
@@ -1748,7 +1766,7 @@
                         "<span>" +
                         def.label +
                         ": <b>" +
-                        label +
+                        escapeHtml(label) +
                         "</b></span><span class='chip-x' title='Quitar'>×</span>";
                     chip
                         .querySelector(".chip-x")
@@ -1756,7 +1774,7 @@
                             filterState[def.id].delete(val);
                             var portal = document.getElementById("portal-" + def.id);
                             if (portal) {
-                                var cb = portal.querySelector('input[value="' + val + '"]');
+                                var cb = portal.querySelector('input[value="' + CSS.escape(val) + '"]');
                                 if (cb) cb.checked = false;
                             }
                             updateDropdownBtn(def);
@@ -1949,12 +1967,19 @@
         /* ============================================================
    TABLA
 ============================================================ */
+        function escapeHtml(text) {
+            var characters = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+            return String(text).replace(/[&<>"']/g, function(character) {
+                return characters[character];
+            });
+        }
+
         function badge(cls, text) {
             return (
                 '<span class="badge ' +
                 cls +
                 '"><span class="badge-dot"></span>' +
-                text +
+                escapeHtml(text) +
                 "</span>"
             );
         }
@@ -1963,7 +1988,7 @@
             var cfg = STATUS[s];
             return cfg ?
                 badge(cfg.cls, cfg.label) :
-                '<span class="badge b-nivel">' + (s || "—") + "</span>";
+                '<span class="badge b-nivel">' + escapeHtml(s || "—") + "</span>";
         }
 
         function candidateSummary(row) {
@@ -2009,26 +2034,24 @@
             tbody.innerHTML = sorted
                 .map(function(d) {
                     return (
-                        "<tr onclick=\"openDrawer('" +
-                        d.req +
-                        "')\">" +
+                        '<tr data-req="' + escapeHtml(d.req) + '">' +
                         '<td class="td-req">' +
-                        d.req +
+                        escapeHtml(d.req) +
                         "</td>" +
                         '<td class="td-cargo">' +
-                        d.cargo +
+                        escapeHtml(d.cargo) +
                         "</td>" +
                         '<td style="font-size:11px;color:rgba(232,240,250,0.7)">' +
-                        d.vp +
+                        escapeHtml(d.vp) +
                         "</td>" +
                         '<td style="font-size:11px;color:rgba(232,240,250,0.6)">' +
-                        d.dir +
+                        escapeHtml(d.dir) +
                         "</td>" +
                         "<td>" +
                         badge("b-nivel", d.nivel) +
                         "</td>" +
                         '<td style="font-size:12px;color:rgba(232,240,250,0.65)">' +
-                        d.loc +
+                        escapeHtml(d.loc) +
                         "</td>" +
                         "<td>" +
                         badge("b-tipo", d.tipo || "—") +
@@ -2047,6 +2070,11 @@
                 })
                 .join("");
         }
+
+        document.getElementById("tbody").addEventListener("click", function(event) {
+            var row = event.target.closest("tr[data-req]");
+            if (row) openDrawer(row.dataset.req);
+        });
 
         /* ============================================================
    DRAWER
@@ -2080,18 +2108,18 @@
                         return (
                             '<div class="candidate-card">' +
                             '<div class="candidate-name">' +
-                            c.nombre +
+                            escapeHtml(c.nombre) +
                             "</div>" +
                             '<div class="candidate-status"><span style="width:7px;height:7px;border-radius:50%;background:' +
                             (cfg ? cfg.color : "#888") +
                             ';display:inline-block;flex-shrink:0"></span>' +
-                            c.statusLabel +
+                            escapeHtml(c.statusLabel) +
                             "</div>" +
                             (c.fecha ?
-                                '<div class="candidate-date">📅 ' + c.fecha + "</div>" :
+                                '<div class="candidate-date">📅 ' + escapeHtml(c.fecha) + "</div>" :
                                 "") +
                             (c.nota ?
-                                '<div class="candidate-note">' + c.nota + "</div>" :
+                                '<div class="candidate-note">' + escapeHtml(c.nota) + "</div>" :
                                 "") +
                             "</div>"
                         );
@@ -2101,23 +2129,23 @@
             document.getElementById("d-meta").innerHTML =
                 '<div class="drawer-section-title" style="margin-bottom:10px">Detalle de la vacante</div>' +
                 '<div class="meta-row"><span class="meta-key">Fecha requerimiento</span><span class="meta-val">' +
-                row.fecha +
+                escapeHtml(row.fecha) +
                 "</span></div>" +
                 '<div class="meta-row"><span class="meta-key">Responsable</span><span class="meta-val">' +
-                row.responsable +
+                escapeHtml(row.responsable) +
                 "</span></div>" +
                 '<div class="meta-row"><span class="meta-key">Persona de contacto</span><span class="meta-val">' +
-                row.contacto +
+                escapeHtml(row.contacto) +
                 "</span></div>" +
                 '<div class="meta-row"><span class="meta-key">Tipo de contrato</span><span class="meta-val">' +
-                row.contrato +
+                escapeHtml(row.contrato) +
                 "</span></div>" +
                 '<div class="meta-row"><span class="meta-key">Nivel</span><span class="meta-val">' +
-                row.nivel +
+                escapeHtml(row.nivel) +
                 "</span></div>" +
                 (row.comentario ?
                     '<div class="meta-row" style="align-items:flex-start"><span class="meta-key">Comentarios</span><span class="meta-val" style="color:rgba(232,240,250,0.55);font-style:italic;font-weight:400">' +
-                    row.comentario +
+                    escapeHtml(row.comentario) +
                     "</span></div>" :
                     "");
             document.getElementById("overlay").classList.add("open");
@@ -2183,7 +2211,7 @@
                     var labels = Array.from(filterState[def.id]).map(function(v) {
                         return def.statusMap ? (STATUS[v] ? STATUS[v].label : v) : v;
                     });
-                    lines.push("<b>" + def.label + ":</b> " + labels.join(", "));
+                    lines.push("<b>" + def.label + ":</b> " + labels.map(escapeHtml).join(", "));
                 });
                 summary.innerHTML = lines.join("<br>");
             } else {
@@ -2202,9 +2230,9 @@
 
         function generateShareLink() {
             var token = encodeFilters(filterState);
-            var base = window.location.href.split("?")[0];
-            document.getElementById("share-link-input").value =
-                base + "?f=" + token;
+            var link = new URL(DASHBOARD_URL);
+            link.searchParams.set("f", token);
+            document.getElementById("share-link-input").value = link.href;
             document.getElementById("share-result").style.display = "block";
             document.getElementById("copy-success").style.display = "none";
         }
@@ -2232,7 +2260,29 @@
         /* ============================================================
    INICIO
 ============================================================ */
-        loadData();
+        // Older links put unescaped Base64 in the query string.
+        var token = (new URLSearchParams(window.location.search).get("f") || "").replace(/ /g, "+");
+        LOCKED_FILTERS = decodeFilters(token);
+        if (window.location.hostname === "dashboard-talento-ftd.firebaseapp.com" ||
+            window.location.hostname === "iagovisk.github.io") {
+            window.location.replace(new URL(window.location.search, DASHBOARD_URL).href);
+        } else if (LOCKED_FILTERS === "INVALID") {
+            loadData();
+        } else {
+            import("./sheets.js")
+                .then(function(module) { return module.setupSheetsAccess(); })
+                .then(function(reader) {
+                    readRows = reader;
+                    document.getElementById("date-badge").textContent = "Sin conectar";
+                    document.getElementById("btn-connect").disabled = false;
+                })
+                .catch(function() {
+                    document.getElementById("date-badge").textContent = "Error de conexión";
+                    document.getElementById("error-message").textContent =
+                        "No se pudo iniciar la conexión con Google. Recarga la página para reintentar.";
+                    document.getElementById("error-banner").classList.add("show");
+                });
+        }
     </script>
 </body>
 
